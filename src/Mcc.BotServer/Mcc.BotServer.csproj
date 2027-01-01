@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <RootNamespace>Mcc.BotServer</RootNamespace>
+    <AssemblyName>Mcc.BotServer</AssemblyName>
+    <Version>0.1.0</Version>
+    <AllowMissingPrunePackageData>true</AllowMissingPrunePackageData>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <IlcOptimizationPreference>Size</IlcOptimizationPreference>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Umpk.Client" Version="0.10.0-beta" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Mcc.BotServer.Tests" />
+  </ItemGroup>
+
+</Project>

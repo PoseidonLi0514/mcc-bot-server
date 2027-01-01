@@ -1,0 +1,60 @@
+name: Build Mcc.BotServer
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: '10.0.x'
+      - run: dotnet test Mcc.BotServer.slnx -c Release
+
+  publish:
+    needs: test
+    strategy:
+      matrix:
+        include:
+          - os: windows-latest
+            rid: win-x64
+            ext: .exe
+          - os: ubuntu-latest
+            rid: linux-x64
+            ext: ''
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: '10.0.x'
+      - name: Publish self-contained trimmed single-file
+        run: |
+          dotnet publish src/Mcc.BotServer/Mcc.BotServer.csproj \
+            -c Release \
+            -r ${{ matrix.rid }} \
+            --self-contained true \
+            -p:PublishSingleFile=true \
+            -p:PublishTrimmed=true \
+            -p:TrimMode=partial \
+            -p:EnableCompressionInSingleFile=true \
+            -p:DebugType=None \
+            -p:DebugSymbols=false \
+            -o artifacts/publish/${{ matrix.rid }}
+      - name: Smoke test
+        run: |
+          ./artifacts/publish/${{ matrix.rid }}/Mcc.BotServer${{ matrix.ext }} --version
+          ./artifacts/publish/${{ matrix.rid }}/Mcc.BotServer${{ matrix.ext }} --self-check
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mcc-bot-server-${{ matrix.rid }}
+          path: artifacts/publish/${{ matrix.rid }}/*
+          if-no-files-found: error

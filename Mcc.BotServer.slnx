@@ -1,0 +1,6 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/Mcc.BotServer/Mcc.BotServer.csproj" />
+    <Project Path="src/Mcc.BotServer.Tests/Mcc.BotServer.Tests.csproj" />
+  </Folder>
+</Solution>
