@@ -437,6 +437,24 @@ internal sealed class BotSession : IAsyncDisposable
                 return await BuildInventoryResponseAsync(client, ct).ConfigureAwait(false);
             }
 
+            case "inv_drag":
+            {
+                UmpkClient client = RequirePlayingClient();
+                await EnsureNoOpenContainerAsync(client, ct).ConfigureAwait(false);
+                string buttonRaw = req["button"]?.GetValue<string>()?.Trim().ToLowerInvariant() ?? "left";
+                MouseButton button = buttonRaw == "right" ? MouseButton.Right : MouseButton.Left;
+                List<int> targetSlots = ParseSlotArray(req["slots"]);
+                int? maxStack = req["maxStackSize"]?.GetValue<int>();
+                PlayerInventorySnapshot snap = await client.Snapshots.PlayerInventoryAsync(ct).ConfigureAwait(false);
+                List<ClickAction.Pickup> steps = InventoryDragPlanner.PlanDragClicks(
+                    snap.Slots, snap.Cursor, button, targetSlots, isPlayerInventory: true, maxStackOverride: maxStack);
+                foreach (ClickAction.Pickup step in steps)
+                {
+                    await client.Actions.Inventory.ClickAsync(step, ct).ConfigureAwait(false);
+                }
+                return await BuildInventoryResponseAsync(client, ct).ConfigureAwait(false);
+            }
+
             case "inv_quick_move":
             {
                 UmpkClient client = RequirePlayingClient();
@@ -526,6 +544,23 @@ internal sealed class BotSession : IAsyncDisposable
                 string buttonRaw = req["button"]?.GetValue<string>()?.Trim().ToLowerInvariant() ?? "left";
                 MouseButton button = buttonRaw == "right" ? MouseButton.Right : MouseButton.Left;
                 await client.Actions.Inventory.ClickAsync(new ClickAction.PickupAll(slot, button), ct).ConfigureAwait(false);
+                return await BuildContainerResponseAsync(client, ct).ConfigureAwait(false);
+            }
+
+            case "container_drag":
+            {
+                UmpkClient client = RequirePlayingClient();
+                OpenContainerSnapshot open = await RequireOpenContainerSnapshotAsync(client, ct).ConfigureAwait(false);
+                string buttonRaw = req["button"]?.GetValue<string>()?.Trim().ToLowerInvariant() ?? "left";
+                MouseButton button = buttonRaw == "right" ? MouseButton.Right : MouseButton.Left;
+                List<int> targetSlots = ParseSlotArray(req["slots"]);
+                int? maxStack = req["maxStackSize"]?.GetValue<int>();
+                List<ClickAction.Pickup> steps = InventoryDragPlanner.PlanDragClicks(
+                    open.Slots, open.Cursor, button, targetSlots, isPlayerInventory: false, maxStackOverride: maxStack);
+                foreach (ClickAction.Pickup step in steps)
+                {
+                    await client.Actions.Inventory.ClickAsync(step, ct).ConfigureAwait(false);
+                }
                 return await BuildContainerResponseAsync(client, ct).ConfigureAwait(false);
             }
 
@@ -767,9 +802,29 @@ internal sealed class BotSession : IAsyncDisposable
 
     private static async Task RequireOpenContainerAsync(UmpkClient client, CancellationToken ct)
     {
+        _ = await RequireOpenContainerSnapshotAsync(client, ct).ConfigureAwait(false);
+    }
+
+    private static async Task<OpenContainerSnapshot> RequireOpenContainerSnapshotAsync(UmpkClient client, CancellationToken ct)
+    {
         OpenContainerSnapshot? open = await client.Snapshots.OpenContainerAsync(ct).ConfigureAwait(false);
         if (open is null)
             throw new InvalidOperationException("No container is currently open on this bot.");
+        return open;
+    }
+
+    private static List<int> ParseSlotArray(JsonNode? node)
+    {
+        var result = new List<int>();
+        if (node is JsonArray arr)
+        {
+            foreach (JsonNode? elem in arr)
+            {
+                if (elem is not null)
+                    result.Add(elem.GetValue<int>());
+            }
+        }
+        return result;
     }
 
     private async Task<JsonObject> BuildInventoryResponseAsync(UmpkClient client, CancellationToken ct)
