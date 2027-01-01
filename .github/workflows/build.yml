@@ -37,6 +37,7 @@ jobs:
         with:
           dotnet-version: '10.0.x'
       - name: Publish self-contained trimmed single-file
+        shell: bash
         run: |
           dotnet publish src/Mcc.BotServer/Mcc.BotServer.csproj \
             -c Release \
@@ -50,6 +51,7 @@ jobs:
             -p:DebugSymbols=false \
             -o artifacts/publish/${{ matrix.rid }}
       - name: Smoke test
+        shell: bash
         run: |
           ./artifacts/publish/${{ matrix.rid }}/Mcc.BotServer${{ matrix.ext }} --version
           ./artifacts/publish/${{ matrix.rid }}/Mcc.BotServer${{ matrix.ext }} --self-check
