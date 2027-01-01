@@ -577,7 +577,6 @@ internal sealed class CarpetActionPack : IAsyncDisposable
             else if (target.Kind == TargetKind.Entity)
             {
                 bool shouldInteract = isOnce
-                    || !attackActive
                     || IsInteractableEntityType(target.EntityTypeId);
 
                 if (shouldInteract)
