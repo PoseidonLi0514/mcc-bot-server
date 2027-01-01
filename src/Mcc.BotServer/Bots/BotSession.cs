@@ -22,6 +22,7 @@ internal sealed record BotSpawnOptions
     public bool AutoAcceptTpa { get; init; } = true;
     public bool AcceptTpahere { get; init; } = true;
     public IReadOnlyList<string> TpaAllowList { get; init; } = [];
+    public IReadOnlyList<string>? TpahereAllowList { get; init; }
     public int TpaDelayMs { get; init; }
     public bool AutoReconnect { get; init; }
     public bool AutoRespawn { get; init; } = true;
@@ -92,10 +93,16 @@ internal sealed class BotSession : IAsyncDisposable
                 Enabled = options.AutoAcceptTpa,
                 AcceptTpahere = options.AcceptTpahere,
                 AllowList = options.TpaAllowList,
+                TpahereAllowList = options.TpahereAllowList,
                 DelayMs = options.TpaDelayMs,
             },
             SendChatOrCommandAsync,
             msg => _log($"[{options.Name}] {msg}"));
+    }
+
+    public void UpdateTpaConfig(AutoTpAcceptConfig config)
+    {
+        _autoTpAccept.UpdateConfig(config);
     }
 
     public void Start()

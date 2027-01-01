@@ -117,6 +117,17 @@ internal sealed class BotManager : IAsyncDisposable
         return removed;
     }
 
+    public int UpdateTpaConfigAll(AutoTpAcceptConfig config)
+    {
+        int updated = 0;
+        foreach (BotSession session in _bots.Values)
+        {
+            session.UpdateTpaConfig(config);
+            updated++;
+        }
+        return updated;
+    }
+
     public async Task<JsonArray> ListStatusesAsync(CancellationToken ct)
     {
         var arr = new JsonArray();

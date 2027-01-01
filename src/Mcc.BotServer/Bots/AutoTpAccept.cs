@@ -11,7 +11,18 @@ internal sealed record AutoTpAcceptConfig
 
     public bool Enabled { get; init; } = true;
     public bool AcceptTpahere { get; init; } = true;
+
+    /// <summary>
+    /// Allowed senders for <c>/tpa</c> (others teleporting TO the bot). Empty means allow everyone.
+    /// </summary>
     public IReadOnlyList<string> AllowList { get; init; } = [];
+
+    /// <summary>
+    /// Optional separate allowlist for <c>/tpahere</c> (pulling the bot away).
+    /// When null, falls back to <see cref="AllowList"/>. Empty list means allow everyone.
+    /// </summary>
+    public IReadOnlyList<string>? TpahereAllowList { get; init; }
+
     public int DelayMs { get; init; }
 }
 
@@ -40,8 +51,9 @@ internal sealed partial class AutoTpAccept : IAsyncDisposable
     private static readonly TimeSpan DedupeWindow = TimeSpan.FromSeconds(1);
     private static readonly TimeSpan DefaultFallbackDelay = TimeSpan.FromMilliseconds(1200);
 
-    private readonly AutoTpAcceptConfig _config;
-    private readonly HashSet<string> _allowList;
+    private AutoTpAcceptConfig _config;
+    private HashSet<string> _allowList;
+    private HashSet<string> _tpahereAllowList;
     private readonly Func<string, CancellationToken, Task> _sendCommand;
     private readonly Action<string> _log;
     private readonly TimeSpan _fallbackDelay;
@@ -68,8 +80,25 @@ internal sealed partial class AutoTpAccept : IAsyncDisposable
         _sendCommand = sendCommand;
         _log = log;
         _fallbackDelay = fallbackDelay ?? DefaultFallbackDelay;
-        _allowList = new HashSet<string>(
-            config.AllowList
+        _allowList = BuildNameSet(config.AllowList);
+        _tpahereAllowList = BuildNameSet(config.TpahereAllowList ?? config.AllowList);
+    }
+
+    public void UpdateConfig(AutoTpAcceptConfig config)
+    {
+        ArgumentNullException.ThrowIfNull(config);
+        lock (_gate)
+        {
+            _config = config;
+            _allowList = BuildNameSet(config.AllowList);
+            _tpahereAllowList = BuildNameSet(config.TpahereAllowList ?? config.AllowList);
+        }
+    }
+
+    private static HashSet<string> BuildNameSet(IReadOnlyList<string> names)
+    {
+        return new HashSet<string>(
+            names
                 .Select(name => name.Trim())
                 .Where(name => name.Length > 0),
             StringComparer.OrdinalIgnoreCase);
@@ -79,7 +108,15 @@ internal sealed partial class AutoTpAccept : IAsyncDisposable
     {
         ArgumentNullException.ThrowIfNull(message);
 
-        if (!_config.Enabled)
+        AutoTpAcceptConfig cfg;
+        lock (_gate)
+        {
+            if (_disposed)
+                return;
+            cfg = _config;
+        }
+
+        if (!cfg.Enabled)
             return;
 
         // Ignore player-authored chat so messages cannot spoof teleport requests.
@@ -89,13 +126,16 @@ internal sealed partial class AutoTpAccept : IAsyncDisposable
         if (TryExtractClickAcceptTarget(message.Message, out string clickTarget))
         {
             RequestKind kind = ConsumeMatchingPendingKind(clickTarget);
-            if (kind == RequestKind.TpaHere && !_config.AcceptTpahere)
+            if (kind == RequestKind.Unknown && TryClassifyComponent(message.Message, out RequestKind inlineKind, out _))
+                kind = inlineKind;
+
+            if (kind == RequestKind.TpaHere && !cfg.AcceptTpahere)
             {
                 _log($"[AutoTpAccept] Skipped /tpahere from {clickTarget}");
                 return;
             }
 
-            ScheduleAccept(clickTarget);
+            ScheduleAccept(clickTarget, kind);
             return;
         }
 
@@ -110,6 +150,7 @@ internal sealed partial class AutoTpAccept : IAsyncDisposable
                 if (_disposed)
                     return;
 
+                cfg = _config;
                 DateTimeOffset now = DateTimeOffset.UtcNow;
                 PruneExpiredPendingLocked(now);
 
@@ -133,7 +174,7 @@ internal sealed partial class AutoTpAccept : IAsyncDisposable
                 }
 
                 bool shouldAccept = headerKind == RequestKind.Tpa
-                    || (headerKind == RequestKind.TpaHere && _config.AcceptTpahere);
+                    || (headerKind == RequestKind.TpaHere && cfg.AcceptTpahere);
 
                 if (shouldAccept && sender is not null && IsValidPlayerName(sender))
                 {
@@ -146,7 +187,7 @@ internal sealed partial class AutoTpAccept : IAsyncDisposable
             }
 
             if (entry is not null && fallbackCts is not null && sender is not null)
-                TrackTask(RunFallbackAcceptAsync(entry, sender, fallbackToken));
+                TrackTask(RunFallbackAcceptAsync(entry, sender, headerKind, fallbackToken));
         }
     }
 
@@ -299,7 +340,7 @@ internal sealed partial class AutoTpAccept : IAsyncDisposable
         cts.Dispose();
     }
 
-    private async Task RunFallbackAcceptAsync(PendingRequest entry, string sender, CancellationToken ct)
+    private async Task RunFallbackAcceptAsync(PendingRequest entry, string sender, RequestKind kind, CancellationToken ct)
     {
         try
         {
@@ -323,24 +364,44 @@ internal sealed partial class AutoTpAccept : IAsyncDisposable
         }
 
         if (shouldRun)
-            ScheduleAccept(sender);
+            ScheduleAccept(sender, kind);
     }
 
-    private void ScheduleAccept(string player)
+    private void ScheduleAccept(string player, RequestKind kind)
     {
         if (!IsValidPlayerName(player))
             return;
 
-        if (_allowList.Count > 0 && !_allowList.Contains(player))
-        {
-            _log($"[AutoTpAccept] Skipped {player} (not in allowlist)");
-            return;
-        }
-
+        int delayMs;
         lock (_gate)
         {
-            if (_disposed)
+            if (_disposed || !_config.Enabled)
                 return;
+
+            if (kind == RequestKind.TpaHere)
+            {
+                if (!_config.AcceptTpahere)
+                {
+                    _log($"[AutoTpAccept] Skipped /tpahere from {player} (tpahere disabled)");
+                    return;
+                }
+
+                if (_tpahereAllowList.Count > 0 && !_tpahereAllowList.Contains(player))
+                {
+                    _log($"[AutoTpAccept] Skipped /tpahere from {player} (not in tpahere allowlist)");
+                    return;
+                }
+            }
+            else
+            {
+                if (_allowList.Count > 0 && !_allowList.Contains(player))
+                {
+                    _log($"[AutoTpAccept] Skipped /tpa from {player} (not in allowlist)");
+                    return;
+                }
+            }
+
+            delayMs = Math.Clamp(_config.DelayMs, AutoTpAcceptConfig.MinDelayMs, AutoTpAcceptConfig.MaxDelayMs);
 
             DateTimeOffset now = DateTimeOffset.UtcNow;
             if (_recentAccepts.Count >= 16)
@@ -367,23 +428,22 @@ internal sealed partial class AutoTpAccept : IAsyncDisposable
             _recentAccepts[player] = now;
         }
 
-        TrackTask(AcceptAfterDelayAsync(player, _cts.Token));
+        TrackTask(AcceptAfterDelayAsync(player, kind, delayMs, _cts.Token));
     }
 
-    private async Task AcceptAfterDelayAsync(string player, CancellationToken ct)
+    private async Task AcceptAfterDelayAsync(string player, RequestKind kind, int delayMs, CancellationToken ct)
     {
         bool gateAcquired = false;
         try
         {
-            int delay = Math.Clamp(_config.DelayMs, AutoTpAcceptConfig.MinDelayMs, AutoTpAcceptConfig.MaxDelayMs);
-            if (delay > 0)
-                await Task.Delay(delay, ct).ConfigureAwait(false);
+            if (delayMs > 0)
+                await Task.Delay(delayMs, ct).ConfigureAwait(false);
 
             await _sendGate.WaitAsync(ct).ConfigureAwait(false);
             gateAcquired = true;
 
             await _sendCommand($"/tpaccept {player}", ct).ConfigureAwait(false);
-            _log($"[AutoTpAccept] Accepted teleport request from {player}");
+            _log($"[AutoTpAccept] Accepted {kind} teleport request from {player}");
         }
         catch (OperationCanceledException)
         {
@@ -463,21 +523,21 @@ internal sealed partial class AutoTpAccept : IAsyncDisposable
     [GeneratedRegex(@"^[A-Za-z0-9_.]{1,32}$", RegexOptions.CultureInvariant)]
     private static partial Regex PlayerNameRegex();
 
-    [GeneratedRegex(@"^(.+?)\s+has requested to teleport to you\.$", RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"^(.+?)\s+has requested to teleport to you\.?(?:\s|$)", RegexOptions.CultureInvariant)]
     private static partial Regex EnTpaRegex();
 
-    [GeneratedRegex(@"^(.+?)\s+has requested that you teleport to them\.$", RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"^(.+?)\s+has requested that you teleport to them\.?(?:\s|$)", RegexOptions.CultureInvariant)]
     private static partial Regex EnTpaHereRegex();
 
-    [GeneratedRegex(@"^(.+?)\s*请求传送到你这里。?$", RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"^(.+?)\s*(?:请求|想)传送到你(?:这里|的位置|身边)?[。！!]?(?:\s|$)", RegexOptions.CultureInvariant)]
     private static partial Regex ZhCnTpaRegex();
 
-    [GeneratedRegex(@"^(.+?)\s*请求你传送到对方。?$", RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"^(.+?)\s*请求你传送到(?:对方|他那里|她那里|他的位置|她的位置|其位置)[。！!]?(?:\s|$)", RegexOptions.CultureInvariant)]
     private static partial Regex ZhCnTpaHereRegex();
 
-    [GeneratedRegex(@"^(.+?)\s*請求傳送到你這裡。?$", RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"^(.+?)\s*請求傳送到你(?:這裡|的位置)?[。！!]?(?:\s|$)", RegexOptions.CultureInvariant)]
     private static partial Regex ZhTwTpaRegex();
 
-    [GeneratedRegex(@"^(.+?)\s*請求你傳送到他那裡。?$", RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"^(.+?)\s*請求你傳送到(?:他那裡|她那裡|對方|他的位置)[。！!]?(?:\s|$)", RegexOptions.CultureInvariant)]
     private static partial Regex ZhTwTpaHereRegex();
 }

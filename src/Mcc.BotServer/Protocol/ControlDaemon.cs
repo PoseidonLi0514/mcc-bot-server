@@ -243,16 +243,10 @@ internal sealed class ControlDaemon : IAsyncDisposable
                 bool autoReconnect = req["autoReconnect"]?.GetValue<bool>() ?? false;
                 bool autoRespawn = req["autoRespawn"]?.GetValue<bool>() ?? true;
 
-                var allowList = new List<string>();
-                if (req["tpaAllowList"] is JsonArray arr)
-                {
-                    foreach (JsonNode? node in arr)
-                    {
-                        string? item = node?.GetValue<string>()?.Trim();
-                        if (!string.IsNullOrEmpty(item))
-                            allowList.Add(item);
-                    }
-                }
+                var allowList = ReadStringArray(req["tpaAllowList"]);
+                IReadOnlyList<string>? tpahereAllowList = req["tpahereAllowList"] is JsonArray
+                    ? ReadStringArray(req["tpahereAllowList"])
+                    : null;
 
                 var spawnOpts = new BotSpawnOptions
                 {
@@ -262,12 +256,47 @@ internal sealed class ControlDaemon : IAsyncDisposable
                     AutoAcceptTpa = autoAcceptTpa,
                     AcceptTpahere = acceptTpahere,
                     TpaAllowList = allowList,
+                    TpahereAllowList = tpahereAllowList,
                     TpaDelayMs = tpaDelayMs,
                     AutoReconnect = autoReconnect,
                     AutoRespawn = autoRespawn,
                 };
 
                 return await _bots.SpawnAsync(spawnOpts, ct).ConfigureAwait(false);
+            }
+
+            case "set_tpa_config":
+            {
+                bool autoAcceptTpa = req["autoAcceptTpa"]?.GetValue<bool>() ?? true;
+                bool acceptTpahere = req["acceptTpahere"]?.GetValue<bool>() ?? autoAcceptTpa;
+                int tpaDelayMs = Math.Clamp(req["tpaDelayMs"]?.GetValue<int>() ?? 0, 0, 60_000);
+                var allowList = ReadStringArray(req["tpaAllowList"]);
+                IReadOnlyList<string>? tpahereAllowList = req["tpahereAllowList"] is JsonArray
+                    ? ReadStringArray(req["tpahereAllowList"])
+                    : null;
+
+                var cfg = new AutoTpAcceptConfig
+                {
+                    Enabled = autoAcceptTpa,
+                    AcceptTpahere = acceptTpahere,
+                    AllowList = allowList,
+                    TpahereAllowList = tpahereAllowList,
+                    DelayMs = tpaDelayMs,
+                };
+
+                string? targetBot = req["bot"]?.GetValue<string>()?.Trim();
+                int updatedCount;
+                if (!string.IsNullOrEmpty(targetBot))
+                {
+                    _bots.Require(targetBot).UpdateTpaConfig(cfg);
+                    updatedCount = 1;
+                }
+                else
+                {
+                    updatedCount = _bots.UpdateTpaConfigAll(cfg);
+                }
+
+                return new JsonObject { ["updatedCount"] = updatedCount };
             }
 
             case "kill_bot":
@@ -326,6 +355,21 @@ internal sealed class ControlDaemon : IAsyncDisposable
                 catch { }
             });
         }
+    }
+
+    private static List<string> ReadStringArray(JsonNode? node)
+    {
+        var list = new List<string>();
+        if (node is JsonArray arr)
+        {
+            foreach (JsonNode? elem in arr)
+            {
+                string? item = elem?.GetValue<string>()?.Trim();
+                if (!string.IsNullOrEmpty(item))
+                    list.Add(item);
+            }
+        }
+        return list;
     }
 
     private static Task SendOkAsync(ClientConnection conn, JsonNode? id, JsonObject data, CancellationToken ct)

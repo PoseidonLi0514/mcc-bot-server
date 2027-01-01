@@ -80,4 +80,81 @@ public sealed class AutoTpAcceptTests
         await Task.Delay(100);
         Assert.Empty(sent);
     }
+
+    [Fact]
+    public async Task PublicTpa_AllowsEveryoneWhileRestrictingTpahereToAllowList()
+    {
+        var sent = new List<string>();
+        await using var tp = new AutoTpAccept(
+            new AutoTpAcceptConfig
+            {
+                Enabled = true,
+                AcceptTpahere = true,
+                AllowList = [],
+                TpahereAllowList = ["Owner", "Friend"],
+                DelayMs = 0,
+            },
+            (cmd, _) => { sent.Add(cmd); return Task.CompletedTask; },
+            _ => { },
+            fallbackDelay: TimeSpan.FromMilliseconds(50));
+
+        // 1. Stranger /tpa -> accepted (public waypoint)
+        tp.HandleMessage(new ChatMessageReceived(
+            Component.Text("Stranger has requested to teleport to you."),
+            ChatCategory.System, null, null, false, ChatVerification.NotApplicable));
+        tp.HandleMessage(new ChatMessageReceived(
+            new Component(new TextContent("[Accept]"), Style.Empty with { ClickEvent = new ClickEvent(ClickEventAction.RunCommand, "/tpaccept Stranger") }),
+            ChatCategory.System, null, null, false, ChatVerification.NotApplicable));
+        await Task.Delay(60);
+        Assert.Single(sent);
+        Assert.Equal("/tpaccept Stranger", sent[0]);
+
+        // 2. Stranger /tpahere (two-message) -> blocked
+        tp.HandleMessage(new ChatMessageReceived(
+            Component.Text("Stranger2 请求你传送到对方。"),
+            ChatCategory.System, null, null, false, ChatVerification.NotApplicable));
+        tp.HandleMessage(new ChatMessageReceived(
+            new Component(new TextContent("[同意]"), Style.Empty with { ClickEvent = new ClickEvent(ClickEventAction.RunCommand, "/tpaccept Stranger2") }),
+            ChatCategory.System, null, null, false, ChatVerification.NotApplicable));
+        await Task.Delay(80);
+        Assert.Single(sent);
+
+        // 3. Stranger /tpahere (single inline message with button) -> blocked
+        var inlineTpahere = new Component(
+            new TextContent("Stranger3 has requested that you teleport to them. "),
+            Style.Empty,
+            [
+                new Component(new TextContent("[Accept]"), Style.Empty with { ClickEvent = new ClickEvent(ClickEventAction.RunCommand, "/tpaccept Stranger3") })
+            ]);
+        tp.HandleMessage(new ChatMessageReceived(inlineTpahere, ChatCategory.System, null, null, false, ChatVerification.NotApplicable));
+        await Task.Delay(80);
+        Assert.Single(sent);
+
+        // 4. Friend /tpahere -> accepted
+        tp.HandleMessage(new ChatMessageReceived(
+            Component.Translatable("cmd.tpaskhere.receive", [Component.Text("Friend")]),
+            ChatCategory.System, null, null, false, ChatVerification.NotApplicable));
+        tp.HandleMessage(new ChatMessageReceived(
+            new Component(new TextContent("[Accept]"), Style.Empty with { ClickEvent = new ClickEvent(ClickEventAction.RunCommand, "/tpaccept Friend") }),
+            ChatCategory.System, null, null, false, ChatVerification.NotApplicable));
+        await Task.Delay(60);
+        Assert.Equal(2, sent.Count);
+        Assert.Equal("/tpaccept Friend", sent[1]);
+
+        // 5. Live UpdateConfig adds NewFriend -> immediately allowed for /tpahere
+        tp.UpdateConfig(new AutoTpAcceptConfig
+        {
+            Enabled = true,
+            AcceptTpahere = true,
+            AllowList = [],
+            TpahereAllowList = ["Owner", "Friend", "NewFriend"],
+            DelayMs = 0,
+        });
+        tp.HandleMessage(new ChatMessageReceived(
+            Component.Text("NewFriend has requested that you teleport to them."),
+            ChatCategory.System, null, null, false, ChatVerification.NotApplicable));
+        await Task.Delay(100);
+        Assert.Equal(3, sent.Count);
+        Assert.Equal("/tpaccept NewFriend", sent[2]);
+    }
 }
